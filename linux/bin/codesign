@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""codesign replacement for Linux: ad-hoc signing with rcodesign, inspection
+and entitlements with ldid.  Covers the codesign commands used by run.tool and
+tools/ (macOS codesign stays in use there).
+
+Supported:
+  codesign -d --entitlements :-|--xml   (display entitlements)
+  codesign -dv / -dvvv / -d             (identifier, CDHash; to stderr)
+  codesign -f -s - [-i id] [--entitlements f] [--generate-entitlement-der]
+           [--pagesize N] [--remove-signature] target...
+  codesign -v target                    (verify signature parses)
+"""
+import os, shutil, subprocess, sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import macho
+
+
+def find_tool(name):
+    # prefer the pinned copy built/fetched by linux/build-tools.sh
+    here = os.path.dirname(os.path.abspath(__file__))
+    cand = os.path.normpath(os.path.join(here, '..', '..', 'deps', 'bin', name))
+    if os.path.isfile(cand) and os.access(cand, os.X_OK):
+        return cand
+    p = shutil.which(name)
+    if p:
+        return p
+    return None
+
+
+def die(msg):
+    sys.stderr.write('codesign: %s\n' % msg)
+    sys.exit(1)
+
+
+def run(cmd, **kw):
+    return subprocess.run(cmd, **kw)
+
+
+def target_exe(path):
+    if os.path.isdir(path):
+        exe = macho.find_bundle_executable(path)
+        if not exe:
+            die('cannot find the main executable of bundle %s' % path)
+        return exe
+    return path
+
+
+def main():
+    args = sys.argv[1:]
+    if not args:
+        die('no arguments')
+    display = False
+    remove_sig = '--remove-signature' in args
+    verify = False
+    force = False
+    sign = False
+    ident = None
+    ents = None
+    pagesize = None
+    targets = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a.startswith('-d') and a[1:].strip('-') == '' or a in ('-dv', '-dvv', '-dvvv', '--display'):
+            display = True
+            i += 1
+        elif a in ('-d',):
+            display = True
+            i += 1
+        elif a == '-dd':
+            display = True
+            i += 1
+        elif a == '--entitlements':
+            ents = args[i + 1] if i + 1 < len(args) else None
+            i += 2
+        elif a == '-f':
+            force = True
+            i += 1
+        elif a == '-s':
+            sign = True
+            i += 2  # skip the identity argument ('-')
+        elif a == '-i':
+            ident = args[i + 1]
+            i += 2
+        elif a == '--identifier':
+            ident = args[i + 1]
+            i += 2
+        elif a == '--generate-entitlement-der':
+            i += 1
+        elif a == '--pagesize':
+            pagesize = args[i + 1]
+            i += 2
+        elif a in ('-v', '--verify'):
+            verify = True
+            i += 1
+        elif a == '--remove-signature':
+            remove_sig = True
+            i += 1
+        elif a in ('--deep', '-r', '--all-architectures', '-R', '--strict', '--verbose'):
+            i += 1
+        elif a in ('-o', '--options'):
+            i += 2
+        elif a == '--xml':
+            i += 1
+        elif a.startswith('-') and len(a) > 1:
+            # ignore unknown flags gracefully (e.g. --generate-entitlement-der forms)
+            i += 1
+        else:
+            targets.append(a)
+            i += 1
+    if not targets:
+        die('no target given')
+
+    if remove_sig:
+        ldid = find_tool('ldid')
+        if not ldid:
+            die('ldid not found')
+        for t in targets:
+            r = run([ldid, '-r', t])
+            if r.returncode:
+                die('could not remove signature from %s' % t)
+        return
+
+    if verify:
+        rc = find_tool('rcodesign')
+        if not rc:
+            die('rcodesign not found')
+        for t in targets:
+            exe = target_exe(t) if not os.path.isdir(t) else t
+            r = run([rc, 'print-signature-info', exe], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            if r.returncode or b'macho_signature_start_offset: null' in r.stdout or b'CodeDirectory' not in r.stdout:
+                die('%s: invalid or missing signature' % t)
+        return
+
+    if display:
+        ldid = find_tool('ldid')
+        if not ldid:
+            die('ldid not found')
+        for t in targets:
+            exe = target_exe(t)
+            if ents in (':-', '-', ':', '--xml'):
+                r = run([ldid, '-e', exe], capture_output=True)
+                if r.stdout:
+                    sys.stdout.buffer.write(r.stdout)
+                    if not r.stdout.endswith(b'\n'):
+                        sys.stdout.buffer.write(b'\n')
+                else:
+                    # no entitlements: Apple prints nothing and succeeds
+                    pass
+            else:
+                r = run([ldid, '-h', exe], capture_output=True, text=True)
+                if r.returncode:
+                    sys.stderr.write(r.stderr or r.stdout)
+                    die('%s: not signed' % t)
+                sys.stderr.write(r.stdout)
+                if r.stderr:
+                    sys.stderr.write(r.stderr)
+        return
+
+    if sign or force or not display:
+        # signing path: codesign -f -s - ... target
+        rc = find_tool('rcodesign')
+        if not rc:
+            die('rcodesign not found')
+        for t in targets:
+            # a bundle is signed by rcodesign recursively; plain binaries too
+            cmd = [rc, 'sign']
+            if ident:
+                cmd += ['--binary-identifier', ident]
+            if ents and os.path.isfile(ents) and os.path.getsize(ents) > 0:
+                cmd += ['--entitlements-xml-file', ents]
+            cmd += [t]
+            r = run(cmd, capture_output=True, text=True)
+            if r.returncode:
+                sys.stderr.write(r.stdout or '')
+                sys.stderr.write(r.stderr or '')
+                # rcodesign refuses to sign an already signed bundle in place?
+                die('signing %s failed' % t)
+        return
+
+    die('unsupported codesign invocation: %s' % ' '.join(args))
+
+
+if __name__ == '__main__':
+    main()

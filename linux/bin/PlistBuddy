@@ -1,0 +1,328 @@
+#!/usr/bin/env python3
+"""PlistBuddy replacement for Linux (subset used by run.tool and tools/).
+
+Supports: Print/print, Add/add, Set/set, Delete/delete with colon key paths,
+array indices and the types string, integer, real, bool, array, dict, data, date.
+Accepts -c <cmd> and the plist path in either order (as Apple's tool does).
+"""
+import plistlib, sys
+
+VERBS = ('print', 'add', 'set', 'delete')
+
+
+class PBError(Exception):
+    pass
+
+
+def die(msg):
+    sys.stderr.write(msg + '\n')
+    sys.exit(1)
+
+
+def fmt_value(v, indent=0):
+    if isinstance(v, dict):
+        lines = ['{']
+        for k, val in v.items():
+            lines.append('\t' * (indent + 1) + '%s = %s;' % (k, fmt_value(val, indent + 1)))
+        lines.append('\t' * indent + '}')
+        return '\n'.join(lines)
+    if isinstance(v, list):
+        lines = ['(']
+        for val in v:
+            lines.append('\t' * (indent + 1) + '%s,' % fmt_value(val, indent + 1))
+        lines.append('\t' * indent + ')')
+        return '\n'.join(lines)
+    if isinstance(v, bool):
+        return 'true' if v else 'false'
+    if isinstance(v, bytes):
+        return '<%s>' % v.hex()
+    if isinstance(v, str):
+        return '"%s"' % v.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n')
+    return str(v)
+
+
+def split_path(entry):
+    entry = entry.strip()
+    if entry.endswith(':'):
+        entry = entry[:-1]
+    if entry.startswith(':'):
+        entry = entry[1:]
+    if not entry:
+        return []
+    return entry.split(':')
+
+
+def desc(v):
+    if isinstance(v, dict):
+        return 'dict'
+    if isinstance(v, list):
+        return 'array'
+    if isinstance(v, bool):
+        return 'bool'
+    if isinstance(v, int):
+        return 'integer'
+    if isinstance(v, float):
+        return 'real'
+    if isinstance(v, bytes):
+        return 'data'
+    if isinstance(v, str):
+        return 'string'
+    return 'unknown'
+
+
+def get_at(root, parts):
+    cur = root
+    for i, p in enumerate(parts):
+        if isinstance(cur, dict):
+            if p not in cur:
+                raise PBError('Invalid key path (no object at key path)')
+            cur = cur[p]
+        elif isinstance(cur, list):
+            try:
+                idx = int(p)
+            except ValueError:
+                raise PBError('Invalid key path (index is not a number)')
+            if idx < 0 or idx >= len(cur):
+                raise PBError('Invalid key path (index out of bounds)')
+            cur = cur[idx]
+        else:
+            raise PBError('Invalid key path (indexing into non-container object)')
+    return cur
+
+
+def parent_at(root, parts):
+    if not parts:
+        raise PBError('Cannot operate on the root object')
+    return get_at(root, parts[:-1]), parts[-1]
+
+
+def conv_scalar(v, typ, cur_present=False, cur=None):
+    t = typ.lower()
+    if t == 'string':
+        return '' if v is None else v
+    if t in ('integer', 'int'):
+        try:
+            return int(v, 0) if v is not None else 0
+        except ValueError:
+            die('Unrecognized integer value: %s' % v)
+    if t == 'real':
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            die('Unrecognized real value: %s' % v)
+    if t in ('bool', 'boolean'):
+        lv = (v or '').lower()
+        if lv in ('true', 'yes', '1'):
+            return True
+        if lv in ('false', 'no', '0'):
+            return False
+        die('Unrecognized bool value: %s' % v)
+    if t == 'array':
+        return []
+    if t == 'dict':
+        return {}
+    if t == 'data':
+        import base64
+        try:
+            return base64.b64decode(v or '')
+        except Exception:
+            die('Unrecognized data value')
+    if t == 'date':
+        import datetime
+        try:
+            return datetime.datetime.strptime(v, '%Y-%m-%dT%H:%M:%SZ')
+        except Exception:
+            die('Unrecognized date value: %s' % v)
+    die('Unknown type: %s' % typ)
+
+
+def scalar_plain(v):
+    if isinstance(v, bool):
+        return 'true' if v else 'false'
+    if isinstance(v, bytes):
+        return v.hex()
+    return str(v)
+
+
+def cmd_print(root, rest):
+    parts = split_path(rest)
+    try:
+        v = root if not parts else get_at(root, parts)
+    except PBError as e:
+        die(str(e))
+    # Apple's PlistBuddy prints a leaf value without quotes (scripts capture it)
+    if not parts or isinstance(v, (dict, list)):
+        print(fmt_value(v))
+    else:
+        print(scalar_plain(v))
+
+
+def cmd_add(root, rest):
+    toks = rest.strip().split(None, 2)
+    # 'Add :key: type value' or 'Add :key type value' (entry may end with ':')
+    if len(toks) >= 2 and toks[0].endswith(':') and toks[1].lower() not in (
+            'string', 'integer', 'real', 'bool', 'boolean', 'array', 'dict', 'data', 'date') \
+            and len(toks) >= 3:
+        # Apple accepts 'Add :key: type value': the trailing ':' is part of the entry
+        entry, typ, val = toks[0], toks[1], toks[2]
+    elif len(toks) >= 2:
+        entry, typ = toks[0], toks[1]
+        val = toks[2] if len(toks) > 2 else ''
+    else:
+        die('Add needs an entry and a type')
+    # tolerate ':key: type value' where rest split consumed the type as part of entry
+    if typ.lower().rstrip(':') in ('string', 'integer', 'real', 'bool', 'boolean', 'array', 'dict', 'data', 'date'):
+        typ = typ.rstrip(':')
+    parts = split_path(entry)
+    if not parts:
+        die('Invalid entry')
+    append = entry.strip().endswith(':')
+    value = conv_scalar(val, typ)
+    try:
+        par, key = parent_at(root, parts)
+    except PBError as e:
+        die(str(e))
+    if isinstance(par, dict):
+        if append and key in par and isinstance(par[key], list):
+            par[key].append(value)
+            return
+        if key in par:
+            die('Entry already exists')
+        if append:
+            par[key] = [value]
+            return
+        par[key] = value
+        return
+    if isinstance(par, list):
+        try:
+            idx = int(key)
+        except ValueError:
+            die('Invalid array index: %s' % key)
+        if idx == len(par):
+            par.append(value)
+        elif 0 <= idx < len(par):
+            par.insert(idx, value)
+        else:
+            die('Array index out of bounds: %d' % idx)
+        return
+    die('Parent is not a container')
+
+
+def cmd_set(root, rest):
+    toks = rest.strip().split(None, 1)
+    if len(toks) < 2:
+        die('Set needs an entry and a value')
+    entry, val = toks
+    parts = split_path(entry)
+    try:
+        par, key = parent_at(root, parts)
+    except PBError as e:
+        die(str(e))
+    if isinstance(par, dict):
+        if key not in par:
+            die('Invalid key path (no object at key path)')
+        cur = par[key]
+    elif isinstance(par, list):
+        try:
+            idx = int(key)
+            cur = par[idx]
+        except (ValueError, IndexError):
+            die('Invalid key path (no object at key path)')
+    else:
+        die('Invalid key path (no object at key path)')
+    if isinstance(cur, bool):
+        nv = conv_scalar(val, 'bool')
+    elif isinstance(cur, int):
+        nv = conv_scalar(val, 'integer')
+    elif isinstance(cur, float):
+        nv = conv_scalar(val, 'real')
+    else:
+        nv = val
+    if isinstance(par, dict):
+        par[key] = nv
+    else:
+        par[int(key)] = nv
+
+
+def cmd_delete(root, rest):
+    parts = split_path(rest)
+    try:
+        par, key = parent_at(root, parts)
+    except PBError as e:
+        die(str(e))
+    if isinstance(par, dict):
+        if key not in par:
+            die('Invalid key path (no object at key path)')
+        del par[key]
+    elif isinstance(par, list):
+        try:
+            del par[int(key)]
+        except (ValueError, IndexError):
+            die('Invalid key path (no object at key path)')
+    else:
+        die('Invalid key path (no object at key path)')
+
+
+def main():
+    args = sys.argv[1:]
+    commands = []
+    files = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == '-c':
+            if i + 1 >= len(args):
+                die('PlistBuddy: -c needs a command')
+            commands.append(args[i + 1])
+            i += 2
+            continue
+        if a in ('-h', '--help'):
+            print('Usage: PlistBuddy [-c command] file ...')
+            return
+        files.append(a)
+        i += 1
+    if not files:
+        die('PlistBuddy: no plist file given')
+    path = files[0]
+    try:
+        with open(path, 'rb') as f:
+            raw = f.read()
+        fmt = plistlib.FMT_BINARY if raw[:8] == b'bplist00' else plistlib.FMT_XML
+        root = plistlib.loads(raw)
+    except Exception as e:
+        die('PlistBuddy: cannot read %s: %s' % (path, e))
+    if not commands:
+        print(fmt_value(root))
+        return
+    changed = False
+    for c in commands:
+        c = c.strip()
+        if not c:
+            continue
+        toks = c.split(None, 1)
+        verb = toks[0].lower()
+        rest = toks[1] if len(toks) > 1 else ''
+        if verb not in VERBS:
+            die('Unrecognized command: %s' % toks[0])
+        if verb == 'print':
+            cmd_print(root, rest)
+        elif verb == 'add':
+            cmd_add(root, rest)
+            changed = True
+        elif verb == 'set':
+            cmd_set(root, rest)
+            changed = True
+        elif verb == 'delete':
+            cmd_delete(root, rest)
+            changed = True
+    if changed:
+        try:
+            data = plistlib.dumps(root, fmt=fmt, sort_keys=False)
+        except Exception as e:
+            die('PlistBuddy: cannot serialize %s: %s' % (path, e))
+        with open(path, 'wb') as f:
+            f.write(data)
+
+
+if __name__ == '__main__':
+    main()

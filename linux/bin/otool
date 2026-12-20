@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""otool replacement for Linux (subset used by run.tool and tools/).
+
+  otool -L file    list shared libraries
+  otool -l file    list load commands / sections
+"""
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import macho
+
+
+def ver(v):
+    return '%d.%d.%d' % ((v >> 16) & 0xffff, (v >> 8) & 0xff, v & 0xff)
+
+
+def main():
+    args = sys.argv[1:]
+    if not args or args[0].startswith('-') is False:
+        sys.stderr.write('otool: usage: otool -L|-l file\n')
+        sys.exit(1)
+    opts = ''
+    files = []
+    for a in args:
+        if a.startswith('-') and len(a) > 1:
+            opts += a[1:]
+        else:
+            files.append(a)
+    if not files:
+        sys.exit(1)
+    for path in files:
+        try:
+            m = macho.MachO(path)
+        except Exception as e:
+            sys.stderr.write("otool: %s: %s\n" % (path, e))
+            sys.exit(1)
+        if 'L' in opts:
+            print('%s:' % path)
+            for d in m.dylibs:
+                print('\t%s (compatibility version %s, current version %s)' % (
+                    d['name'], ver(d['compat']), ver(d['current'])))
+        if 'l' in opts:
+            print('Load command 0')
+            for idx, (cmd, off, cmdsize, body) in enumerate(m.commands):
+                print('Load command %d' % (idx + 1))
+                print('          cmd LC_UNKNOWN')
+                print('      cmdsize %d' % cmdsize)
+            for s in m.sections:
+                print('Section')
+                print('  sectname %s' % s['sectname'].decode('utf-8', 'replace'))
+                print('   segname %s' % s['segname'].decode('utf-8', 'replace'))
+                print('      addr 0x%016x' % s['addr'])
+                print('      size 0x%016x' % s['size'])
+                print('    offset %d' % s['offset'])
+                print('     align 2^%d (%d)' % (s['align'], 1 << s['align']))
+                print('    reloff %d' % s['reloff'])
+                print('    nreloc %d' % s['nreloc'])
+                print('     flags 0x%08x' % s['flags'])
+                print(' reserved1 0')
+                print(' reserved2 0')
+
+
+if __name__ == '__main__':
+    main()

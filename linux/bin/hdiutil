@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""hdiutil replacement for Linux: mount disk images read-only for run.tool.
+
+APFS images (raw or UDIF .dmg) are mounted with apfs-fuse (FUSE).
+HFS+/HFSX images (UDIF .dmg or raw) are unpacked into the mountpoint with
+Legacy-iOS-Kit's hfsplus (extractall); the mountpoint is emptied on detach.
+"""
+import os, shutil, signal, subprocess, sys, tempfile, time
+
+STATE_DIR = os.path.join(tempfile.gettempdir(), 'iphone7-linux-hdiutil')
+
+
+def die(msg):
+    sys.stderr.write('hdiutil: %s\n' % msg)
+    sys.exit(1)
+
+
+def find_tool(name):
+    here = os.path.dirname(os.path.abspath(__file__))
+    for cand in (os.path.normpath(os.path.join(here, '..', '..', 'deps', 'bin', name)),
+                 os.path.normpath(os.path.join(here, '..', '..', 'deps', 'SSHRD_Script', 'Linux', name))):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    p = shutil.which(name)
+    if p:
+        return p
+    return None
+
+
+def is_mounted(mnt):
+    mnt = os.path.realpath(mnt)
+    try:
+        with open('/proc/self/mountinfo') as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) > 4 and parts[4] == mnt:
+                    return True
+    except OSError:
+        pass
+    return False
+
+
+def fusermount(mnt, unmount=False):
+    for name in ('fusermount3', 'fusermount'):
+        p = shutil.which(name)
+        if p:
+            return p
+    for p in ('/bin/fusermount3', '/usr/bin/fusermount3', '/bin/fusermount', '/usr/bin/fusermount'):
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def detect_image(path):
+    """Returns 'apfs', 'hfs' or 'udif'."""
+    try:
+        with open(path, 'rb') as f:
+            head = f.read(4096)
+            try:
+                f.seek(-512, os.SEEK_END)
+                tail = f.read(512)
+            except OSError:
+                tail = b''
+    except OSError as e:
+        die('cannot read %s: %s' % (path, e))
+    if tail[:4] == b'koly':
+        return 'udif'
+    if len(head) > 32 and head[32:36] == b'NXSB':
+        return 'apfs'
+    if len(head) > 1026 and head[1024:1026] in (b'H+', b'HX'):
+        return 'hfs'
+    # maybe a GPT or Apple partition map wrapping APFS/HFS
+    if head[512:516] == b'NXSB' or b'NXSB' in head[:4096]:
+        return 'apfs'
+    if head[1024:1026] in (b'H+', b'HX') or head[1024:1026] == b'BD':
+        return 'hfs'
+    return 'apfs'
+
+
+def mount_apfs(image, mnt):
+    apfs = find_tool('apfs-fuse')
+    if not apfs:
+        die('apfs-fuse not found (run linux/build-tools.sh)')
+    os.makedirs(mnt, exist_ok=True)
+    # apfs-fuse supports -o uid=...,gid=... for a non-root FUSE mount
+    log = tempfile.NamedTemporaryFile(prefix='apfs-fuse-', suffix='.log', delete=False)
+    cmd = [apfs, image, mnt]
+    proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        if is_mounted(mnt):
+            log.close()
+            return proc, log.name
+        if proc.poll() is not None:
+            log.close()
+            msg = open(log.name, 'rb').read().decode('utf-8', 'replace')[-500:]
+            try:
+                os.unlink(log.name)
+            except OSError:
+                pass
+            return None, msg
+        time.sleep(0.1)
+    proc.kill()
+    log.close()
+    return None, 'timed out waiting for apfs-fuse mount'
+
+
+def extract_hfs(raw, mnt):
+    hfs = find_tool('hfsplus')
+    if not hfs:
+        die('hfsplus not found (run linux/build-tools.sh)')
+    os.makedirs(mnt, exist_ok=True)
+    # hfsplus extractall <path-in-image> writes the tree into the current directory
+    r = subprocess.run([hfs, os.path.abspath(raw), 'extractall', '/'], cwd=mnt,
+                       capture_output=True, text=True)
+    if r.returncode != 0 or 'No such file' in (r.stderr or '') or 'No such file' in (r.stdout or ''):
+        die('hfsplus extractall failed: %s' % (r.stderr or r.stdout).strip())
+
+
+def attach(args):
+    mnt = None
+    image = None
+    i = 0
+    opts_with_arg = {'-imagekey', '-owners', '-size', '-shadow', '-section',
+                     '-format', '-srcfolder', '-fs', '-volname', '-type', '-layout',
+                     '-sectors', '-banner', '-passphrase', '-certificate', '-pubkey',
+                     '-agentpass', '-encryption', '-stdinpass', '-recoverkey', '-iterations',
+                     '-medium', '-cache'}
+    while i < len(args):
+        a = args[i]
+        if a == '-mountpoint':
+            if i + 1 >= len(args):
+                die('attach: -mountpoint needs a path')
+            mnt = args[i + 1]
+            i += 2
+        elif a.startswith('-mountpoint='):
+            mnt = a.split('=', 1)[1]
+            i += 1
+        elif a in opts_with_arg:
+            i += 2
+        elif a.startswith('-'):
+            i += 1
+        else:
+            image = a
+            i += 1
+    if not image:
+        die('attach: no image given')
+    if not mnt:
+        # -nomount: not supported/needed on Linux (build_rd17.sh has a Linux path)
+        die('attach: -mountpoint is required on Linux')
+    mnt = os.path.abspath(mnt)
+    os.makedirs(mnt, exist_ok=True)
+    os.makedirs(STATE_DIR, exist_ok=True)
+    kind = detect_image(image)
+    mode = None
+    if kind == 'udif':
+        # apfs-fuse opens UDIF APFS directly; if it is an HFS+ dmg, fall back to dmg + hfsplus
+        proc, msg = mount_apfs(image, mnt)
+        if proc:
+            mode = 'fuse'
+        else:
+            dmg = find_tool('dmg')
+            if not dmg:
+                die('cannot mount %s with apfs-fuse (%s) and dmg is not available' % (image, msg.strip()))
+            raw = os.path.join(STATE_DIR, 'raw-%d.img' % os.getpid())
+            r = subprocess.run([dmg, 'extract', image, raw], capture_output=True, text=True)
+            if r.returncode != 0:
+                die('dmg extract failed: %s' % (r.stderr or r.stdout).strip())
+            extract_hfs(raw, mnt)
+            try:
+                os.unlink(raw)
+            except OSError:
+                pass
+            mode = 'extract'
+    elif kind == 'apfs':
+        proc, msg = mount_apfs(image, mnt)
+        if not proc:
+            die('apfs-fuse failed: %s' % msg.strip())
+        mode = 'fuse'
+    else:
+        extract_hfs(image, mnt)
+        mode = 'extract'
+    # remember how it was mounted
+    with open(os.path.join(STATE_DIR, os.path.basename(mnt) + '.mode'), 'w') as f:
+        f.write(mode + '\n')
+    # first field is what callers pass to `hdiutil detach` (like the /dev/diskX on macOS)
+    print(mnt)
+    return 0
+
+
+def detach(args):
+    mnt = None
+    for a in args:
+        if a.startswith('-'):
+            continue
+        mnt = a
+    if not mnt:
+        die('detach: no mountpoint given')
+    mnt = os.path.abspath(mnt)
+    if is_mounted(mnt):
+        fm = fusermount(mnt)
+        if not fm:
+            die('fusermount3 not found (install fuse3)')
+        for _ in range(10):
+            r = subprocess.run([fm, '-u', mnt], capture_output=True)
+            if r.returncode == 0 or not is_mounted(mnt):
+                break
+            time.sleep(0.3)
+        if is_mounted(mnt):
+            subprocess.run([fm, '-uz', mnt], capture_output=True)
+    else:
+        # extracted HFS tree: empty the mountpoint, keep the directory itself
+        if os.path.isdir(mnt):
+            for name in os.listdir(mnt):
+                p = os.path.join(mnt, name)
+                if os.path.islink(p) or os.path.isfile(p):
+                    os.unlink(p)
+                else:
+                    shutil.rmtree(p, ignore_errors=True)
+    try:
+        os.unlink(os.path.join(STATE_DIR, os.path.basename(mnt) + '.mode'))
+    except OSError:
+        pass
+    return 0
+
+
+def main():
+    if len(sys.argv) < 2:
+        die('usage: hdiutil attach|detach ...')
+    sub = sys.argv[1]
+    rest = sys.argv[2:]
+    if sub == 'attach':
+        sys.exit(attach(rest))
+    if sub == 'detach':
+        sys.exit(detach(rest))
+    die('unsupported subcommand: %s' % sub)
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""devicetree-repack (Linux port): JSON from devicetree-parse -> raw device tree.
+
+Port of repack.m from khanhduytran0/devicetree-parse (Objective-C/Foundation)
+to Python so it runs on Linux.
+"""
+import json, re, struct, sys
+
+
+def process_bytes(s):
+    out = bytearray()
+    i = 0
+    n = len(s)
+    while i < n:
+        if s[i] == '\\' and i + 3 < n and s[i + 1] == 'x':
+            try:
+                out.append(int(s[i + 2:i + 4], 16))
+                i += 4
+                continue
+            except ValueError:
+                pass
+        out.extend(s[i].encode('utf-8', 'surrogateescape'))
+        i += 1
+    return bytes(out)
+
+
+def prop_char(prop):
+    length = int(prop.get('length', 0))
+    flags = int(prop.get('flags', 0))
+    name = prop.get('name', '').encode('utf-8')
+    if len(name) > 31:
+        raise ValueError('property name too long: %s' % prop.get('name'))
+    head = name + b'\0' * (32 - len(name))
+    head += struct.pack('<HH', length & 0xffff, flags & 0xffff)
+    val = bytearray(length)
+    value = prop.get('value')
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        iv = int(value) & ((1 << 64) - 1)
+        if length in (1, 2, 4, 8):
+            val[:length] = iv.to_bytes(length, 'little')
+        else:
+            raise ValueError('unhandled int size %d' % length)
+    elif isinstance(value, bool):
+        if length in (1, 2, 4, 8):
+            val[:length] = int(value).to_bytes(length, 'little')
+    elif isinstance(value, str) and length > 0:
+        raw = process_bytes(value)
+        val[:min(length, len(raw))] = raw[:length]
+    if length > 0:
+        pad = (length + 3) & ~3
+        return head + bytes(val) + b'\0' * (pad - length)
+    return head
+
+
+def node_char(node):
+    nprops = sum(1 for e in node if isinstance(e, dict))
+    nchildren = sum(1 for e in node if isinstance(e, list))
+    parts = []
+    for e in node:
+        if isinstance(e, dict):
+            parts.append(prop_char(e))
+        else:
+            parts.append(node_char(e))
+    return struct.pack('<II', nprops, nchildren) + b''.join(parts)
+
+
+def main():
+    if len(sys.argv) != 3:
+        print('Usage: devicetree-repack <devicetree.json> <output>')
+        sys.exit(1)
+    txt = open(sys.argv[1], 'r', encoding='utf-8', errors='surrogateescape').read()
+    txt = re.sub(r',(\s*[}\]])', r'\1', txt)
+    try:
+        doc = json.loads(txt)
+    except Exception as e:
+        sys.stderr.write('devicetree-repack: bad JSON: %s\n' % e)
+        sys.exit(1)
+    data = node_char(doc['device-tree'])
+    with open(sys.argv[2], 'wb') as f:
+        f.write(data)
+
+
+if __name__ == '__main__':
+    main()

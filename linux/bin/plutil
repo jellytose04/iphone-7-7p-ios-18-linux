@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""plutil replacement for Linux (subset used by run.tool and tools/).
+
+  plutil -convert xml1|binary1 [-o out] file
+  plutil -extract keypath raw|xml1|json [-o out] file
+  plutil -replace keypath -json JSONVALUE|-xml XMLVALUE|-string VALUE file
+  plutil -p file
+"""
+import json, plistlib, sys
+
+
+def die(msg):
+    sys.stderr.write('plutil: %s\n' % msg)
+    sys.exit(1)
+
+
+def load(path):
+    with open(path, 'rb') as f:
+        raw = f.read()
+    fmt = plistlib.FMT_BINARY if raw[:8] == b'bplist00' else plistlib.FMT_XML
+    try:
+        return plistlib.loads(raw), fmt
+    except Exception as e:
+        die('cannot read %s: %s' % (path, e))
+
+
+def save(path, obj, fmt):
+    data = plistlib.dumps(obj, fmt=fmt, sort_keys=False)
+    with open(path, 'wb') as f:
+        f.write(data)
+
+
+def keypath(obj, kp):
+    cur = obj
+    for part in kp.split('.'):
+        if isinstance(cur, dict):
+            if part not in cur:
+                die('could not find key %s' % part)
+            cur = cur[part]
+        elif isinstance(cur, list):
+            try:
+                cur = cur[int(part)]
+            except (ValueError, IndexError):
+                die('could not index %s' % part)
+        else:
+            die('cannot descend into %s' % part)
+    return cur
+
+
+def fmt_scalar(v):
+    if isinstance(v, bool):
+        return 'true' if v else 'false'
+    if isinstance(v, bytes):
+        return v.hex()
+    if v is None:
+        return ''
+    return str(v)
+
+
+def old_style(v, indent=0):
+    if isinstance(v, dict):
+        out = ['{']
+        for k, val in v.items():
+            sub = old_style(val, indent + 1)
+            out.append('\t' * (indent + 1) + '"%s" = %s;' % (k, sub.lstrip('\t') if '\n' in sub else sub))
+        out.append('\t' * indent + '}')
+        return '\n'.join(out)
+    if isinstance(v, list):
+        out = ['(']
+        for val in v:
+            sub = old_style(val, indent + 1)
+            out.append('\t' * (indent + 1) + sub.lstrip('\t') + ',')
+        out.append('\t' * indent + ')')
+        return '\n'.join(out)
+    if isinstance(v, str):
+        return '"%s"' % v
+    if isinstance(v, bool):
+        return 'true' if v else 'false'
+    if isinstance(v, bytes):
+        return '<%s>' % v.hex()
+    return str(v)
+
+
+def main():
+    args = sys.argv[1:]
+    if not args:
+        die('no arguments')
+    out = None
+    files = []
+    mode = None
+    key = None
+    value = None
+    value_kind = None
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == '-o':
+            out = args[i + 1]
+            i += 2
+            continue
+        if a == '-convert':
+            mode = 'convert'
+            conv = args[i + 1]
+            i += 2
+            continue
+        if a == '-extract':
+            mode = 'extract'
+            key = args[i + 1]
+            conv = args[i + 2] if i + 2 < len(args) and args[i + 2] in ('raw', 'xml1', 'json', 'binary1') else 'raw'
+            i += 3 if i + 2 < len(args) and args[i + 2] in ('raw', 'xml1', 'json', 'binary1') else 2
+            continue
+        if a == '-replace':
+            mode = 'replace'
+            key = args[i + 1]
+            i += 2
+            continue
+        if a in ('-json', '-xml', '-string'):
+            value_kind = a[1:]
+            value = args[i + 1]
+            i += 2
+            continue
+        if a == '-p':
+            mode = 'print'
+            i += 1
+            continue
+        if a.startswith('-'):
+            die('unsupported option: %s' % a)
+        files.append(a)
+        i += 1
+    if not files:
+        die('missing file')
+    infile = files[0]
+    obj, fmt = load(infile)
+
+    if mode == 'convert':
+        if conv == 'binary1':
+            fmt = plistlib.FMT_BINARY
+        elif conv in ('xml1', 'json'):
+            fmt = plistlib.FMT_XML
+        else:
+            die('unsupported format: %s' % conv)
+        if conv == 'json':
+            data = json.dumps(obj, indent=2).encode() + b'\n'
+        else:
+            data = plistlib.dumps(obj, fmt=fmt)
+        if out and out != '-':
+            open(out, 'wb').write(data)
+        elif out == '-':
+            sys.stdout.buffer.write(data)
+        else:
+            open(infile, 'wb').write(data)
+        return
+
+    if mode == 'extract':
+        v = keypath(obj, key)
+        if conv == 'raw':
+            data = (fmt_scalar(v) + '\n').encode()
+        elif conv == 'json':
+            data = (json.dumps(v) + '\n').encode()
+        else:
+            data = plistlib.dumps(v, fmt=plistlib.FMT_XML if conv != 'binary1' else plistlib.FMT_BINARY)
+        if out == '-':
+            sys.stdout.buffer.write(data)
+        elif out:
+            open(out, 'wb').write(data)
+        else:
+            sys.stdout.buffer.write(data)
+        return
+
+    if mode == 'replace':
+        if value_kind == 'json':
+            nv = json.loads(value)
+        elif value_kind == 'xml':
+            nv = plistlib.loads(value.encode())
+        else:
+            nv = value
+        parts = key.split('.')
+        cur = obj
+        for p in parts[:-1]:
+            if isinstance(cur, dict) and p in cur:
+                cur = cur[p]
+            elif isinstance(cur, list):
+                cur = cur[int(p)]
+            else:
+                die('could not find key %s' % p)
+        if isinstance(cur, dict):
+            cur[parts[-1]] = nv
+        elif isinstance(cur, list):
+            cur[int(parts[-1])] = nv
+        else:
+            die('cannot replace in non-container')
+        save(infile, obj, fmt)
+        return
+
+    if mode == 'print':
+        print(old_style(obj))
+        return
+
+    print(old_style(obj))
+
+
+if __name__ == '__main__':
+    main()

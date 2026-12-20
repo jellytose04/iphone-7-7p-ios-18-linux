@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""devicetree-parse (Linux port): raw Apple device tree binary -> JSON.
+
+Port of khanhduytran0/devicetree-parse (parse.c + devicetree-parse.c, public
+domain code by Brandon Azad) to Python so it runs on Linux without clang or
+Objective-C.  Output format matches the original, including the "disp" field
+and the hex-escaped byte strings that devicetree-repack reads back.
+"""
+import struct, sys
+
+
+def read_uint(data):
+    return int.from_bytes(data, 'little', signed=False)
+
+
+def measure_string(data):
+    printable = first_null = None
+    printable = 0
+    first_null = len(data)
+    after_null = 0
+    null_count = 0
+    printable_run_count = 0
+    run = 0
+    for i, b in enumerate(data):
+        if b == 0:
+            null_count += 1
+        if 0x20 <= b <= 0x7e:
+            printable += 1
+            run += 1
+        else:
+            if run >= 8:
+                printable_run_count += run
+            run = 0
+        if first_null != len(data) and b != 0:
+            after_null += 1
+        if b == 0 and first_null == len(data):
+            first_null = i
+    if run >= 8:
+        printable_run_count += run
+    return dict(printable=printable, first_null=first_null, after_null=after_null,
+                null_count=null_count, printable_run_count=printable_run_count)
+
+
+def all_printable_ascii(data):
+    return all(0x20 <= b <= 0x7e for b in data)
+
+
+def check_phys_ranges(data):
+    if len(data) % 16:
+        return False
+    for i in range(0, len(data), 16):
+        phys, size = struct.unpack_from('<QQ', data, i)
+        if phys > 0x980000000 or (phys & 0xfff) != 0 or size > 0x80000000:
+            return False
+    return True
+
+
+def compute_disp(name, data):
+    size = len(data)
+    if size in (1, 2):
+        return 1  # DISP_HEX_INT
+    if name.startswith('#'):
+        return 2  # DISP_DEC_INT
+    if name == 'segment-ranges' and size > 0 and size % 24 == 0:
+        return 7  # DISP_SEGMENT_RANGES
+    st = measure_string(data)
+    if st['printable'] == st['first_null'] and st['after_null'] == 0:
+        if size not in (4, 8) or st['printable'] >= size - 1:
+            return 3  # DISP_STRING
+    if name.startswith('function-') and size >= 8 and size % 4 == 0:
+        if all_printable_ascii(data[4:8]):
+            return 5  # DISP_FUNCTION_PROP
+    if st['printable'] >= 0.75 * size:
+        return 4  # DISP_HEX_STRING
+    if size > 0 and size % 16 == 0:
+        if 'reg' in name or check_phys_ranges(data):
+            return 6  # DISP_PHYS_RANGES
+    if st['printable'] >= 2 and size >= 24 and st['printable'] + st['null_count'] >= 0.90 * size:
+        return 4
+    if st['printable_run_count'] > 0 and size >= 24 and st['printable_run_count'] + st['null_count'] >= 0.6 * size:
+        return 4
+    if size in (4, 8):
+        return 1
+    return 0  # DISP_HEX_DUMP
+
+
+def json_string(data):
+    """print_property_hex_string: JSON-quoted bytes with \\xNN escapes."""
+    out = ['"']
+    for b in data:
+        if b in (0x5c, 0x22):
+            out.append('\\')
+        if b == 0:
+            out.append('\\\\x00')
+        elif 0x20 <= b <= 0x7e:
+            out.append(chr(b))
+        else:
+            out.append('\\\\x%02x' % b)
+    out.append('"')
+    return ''.join(out)
+
+
+def prop_json(name, data, flags):
+    size = len(data)
+    s = '{"name": "%s", "length": %d, "flags": %d' % (name, size, flags)
+    if size > 0:
+        disp = compute_disp(name, data)
+        s += ', "disp": %d, "value": ' % disp
+        if disp in (1, 2):
+            v = read_uint(data)
+            if size == 8 and v >= (1 << 63):
+                v -= (1 << 64)
+            s += str(v)
+        elif disp == 3:
+            n = data.find(b'\0')
+            if n < 0:
+                n = size
+            s += json_string(data[:n])
+        else:
+            s += json_string(data)
+    s += ' }'
+    return s
+
+
+def parse_node(data, pos, depth, out):
+    nprops, nchildren = struct.unpack_from('<II', data, pos)
+    pos += 8
+    props = []
+    for _ in range(nprops):
+        if pos + 36 > len(data):
+            raise ValueError('truncated property header')
+        raw_name = data[pos:pos + 32]
+        name = raw_name.split(b'\0', 1)[0].decode('utf-8', 'surrogateescape')
+        psize, pflags = struct.unpack_from('<HH', data, pos + 32)
+        pos += 36
+        pdata = data[pos:pos + psize]
+        pos += (psize + 3) & ~3
+        props.append((name, pdata, pflags))
+    # node name: its own "name" property
+    node_name = None
+    for name, pdata, _ in props:
+        if name == 'name':
+            node_name = pdata.split(b'\0', 1)[0].decode('utf-8', 'surrogateescape')
+            break
+    if node_name is None:
+        node_name = 'NODE'
+    if depth == 0:
+        out.append(' ' * (4 * depth) + '"%s": [\n' % node_name)
+    else:
+        out.append(' ' * (4 * depth) + '[\n')
+    for name, pdata, pflags in props:
+        out.append(' ' * (4 * (depth + 1)) + prop_json(name, pdata, pflags) + ',\n')
+    for _ in range(nchildren):
+        pos = parse_node(data, pos, depth + 1, out)
+    out.append(' ' * (4 * depth) + '],\n')
+    return pos
+
+
+def main():
+    if len(sys.argv) != 2:
+        print('usage: devicetree-parse <devicetree-file>')
+        sys.exit(1)
+    data = open(sys.argv[1], 'rb').read()
+    out = ['{']
+    parse_node(data, 0, 0, out)
+    out.append('}')
+    sys.stdout.write(''.join(out))
+
+
+if __name__ == '__main__':
+    main()

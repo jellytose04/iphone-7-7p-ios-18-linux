@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""lsbom replacement for Linux (subset used by run.tool: lsbom -p fM <bom>).
+
+Reads an Apple BOM (BOMStore) file and prints one line per path:
+    ./path<TAB>d755   (directory)
+    ./path<TAB>f644   (file)
+The directory lines are what tools/se2_18/ota_dirs.py needs.
+"""
+import struct, sys
+
+
+def die(msg):
+    sys.stderr.write('lsbom: %s\n' % msg)
+    sys.exit(1)
+
+
+def main():
+    args = sys.argv[1:]
+    flags = ''
+    fmt = 'fM'
+    files = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == '-p':
+            fmt = args[i + 1] if i + 1 < len(args) else 'fM'
+            i += 2
+            continue
+        if a.startswith('-') and len(a) > 1:
+            flags += a[1:]
+        else:
+            files.append(a)
+        i += 1
+    if not files:
+        die('usage: lsbom [-p format] <bom-file>')
+    path = files[0]
+    d = open(path, 'rb').read()
+    if d[:8] != b'BOMStore':
+        die('%s is not a BOM file' % path)
+    ver, nb, io, il, vo, vl = struct.unpack('>IIIIII', d[8:32])
+    idx = d[io:io + il]
+
+    def block(i):
+        if i == 0 or 4 + i * 8 + 8 > len(idx):
+            return b''
+        a, l = struct.unpack('>II', idx[4 + i * 8:12 + i * 8])
+        return d[a:a + l]
+
+    v = d[vo:vo + vl]
+    vc = struct.unpack('>I', v[:4])[0]
+    p = 4
+    varmap = {}
+    for _ in range(vc):
+        if p + 5 > len(v):
+            break
+        bi = struct.unpack('>I', v[p:p + 4])[0]
+        nl = v[p + 4]
+        nm = v[p + 5:p + 5 + nl - 1].decode('utf-8', 'replace')
+        varmap[nm] = bi
+        p += 5 + nl
+    if 'Paths' not in varmap:
+        die('BOM has no Paths tree')
+    tree = block(varmap['Paths'])
+    if tree[:4] != b'tree':
+        die('bad BOM Paths tree')
+    child = struct.unpack('>I', tree[8:12])[0]
+
+    files_map = {}        # id -> (parent, name, record bytes)
+    seen = set()
+
+    def walk(i):
+        if i in seen:
+            return
+        seen.add(i)
+        b = block(i)
+        if len(b) < 12:
+            return
+        isleaf, n, forward, backward = struct.unpack('>HHII', b[:12])
+        if not isleaf:
+            for k in range(n):
+                if 12 + k * 8 + 4 <= len(b):
+                    i0 = struct.unpack('>I', b[12 + k * 8:16 + k * 8])[0]
+                    walk(i0)
+        else:
+            for k in range(n):
+                o = 12 + k * 8
+                if o + 8 > len(b):
+                    break
+                i0, i1 = struct.unpack('>II', b[o:o + 8])
+                pi = block(i0)
+                fb = block(i1)
+                if len(pi) < 8 or len(fb) < 4:
+                    continue
+                pid, ridx = struct.unpack('>II', pi[:8])
+                parent = struct.unpack('>I', fb[:4])[0]
+                name = fb[4:].split(b'\0', 1)[0].decode('utf-8', 'surrogateescape')
+                files_map[pid] = (parent, name, block(ridx))
+
+    walk(child)
+
+    # Build paths from the parent chain.  id 1 is the root entry (".").
+    cache = {}
+
+    def full(pid, depth=0):
+        if pid in cache:
+            return cache[pid]
+        if pid not in files_map or depth > 4096:
+            return ''
+        parent, name, rec = files_map[pid]
+        if parent == pid or parent == 0 or name == '.':
+            res = ''
+        else:
+            base = full(parent, depth + 1)
+            res = (base + '/' + name) if base else name
+        cache[pid] = res
+        return res
+
+    out = []
+    for pid in sorted(files_map):
+        parent, name, rec = files_map[pid]
+        if name == '.':
+            continue
+        rel = full(pid)
+        if not rel:
+            continue
+        rtype = rec[0] if rec else 0
+        mode = struct.unpack('>H', rec[4:6])[0] if len(rec) >= 6 else 0
+        if rtype == 2 or (mode & 0o170000) == 0o040000:
+            kind = 'd'
+        elif rtype == 3 or (mode & 0o170000) == 0o120000:
+            kind = 'l'
+        else:
+            kind = 'f'
+        out.append('./%s\t%s%o' % (rel, kind, mode & 0o7777))
+    sys.stdout.write('\n'.join(out) + ('\n' if out else ''))
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""shasum replacement for Linux (subset used by run.tool: shasum -a 256 file)."""
+import hashlib, sys
+
+def main():
+    args = sys.argv[1:]
+    algo = 'sha256'
+    files = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == '-a':
+            n = args[i + 1]
+            algo = {'1': 'sha1', '224': 'sha224', '256': 'sha256', '384': 'sha384', '512': 'sha512'}.get(n, 'sha256')
+            i += 2
+        elif a == '-':
+            files.append('-')
+            i += 1
+        elif a.startswith('-'):
+            i += 1
+        else:
+            files.append(a)
+            i += 1
+    if not files:
+        sys.exit(1)
+    for f in files:
+        if f == '-':
+            data = sys.stdin.buffer.read()
+        else:
+            data = open(f, 'rb').read()
+        print('%s  %s' % (hashlib.new(algo, data).hexdigest(), f))
+
+if __name__ == '__main__':
+    main()

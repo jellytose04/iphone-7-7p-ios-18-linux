@@ -1,0 +1,43 @@
+#!/bin/bash
+# tar wrapper for Linux: run.tool and tools/ pass BSD tar (bsdtar) options.
+# Translate them to GNU tar options and run /usr/bin/tar.
+set -u
+REAL=/usr/bin/tar
+[ -x "$REAL" ] || REAL=/bin/tar
+in=("$@")
+n=${#in[@]}
+args=()
+i=0
+while [ "$i" -lt "$n" ]; do
+    a="${in[$i]}"
+    case "$a" in
+        --no-mac-metadata)
+            ;;
+        --uid|--uname)
+            if [ $((i + 1)) -lt "$n" ]; then
+                args+=("--owner=${in[$((i + 1))]}")
+                i=$((i + 1))
+            fi
+            ;;
+        --gid|--gname)
+            if [ $((i + 1)) -lt "$n" ]; then
+                args+=("--group=${in[$((i + 1))]}")
+                i=$((i + 1))
+            fi
+            ;;
+        --uid=*|--uname=*)
+            args+=("--owner=${a#*=}")
+            ;;
+        --gid=*|--gname=*)
+            args+=("--group=${a#*=}")
+            ;;
+        *)
+            args+=("$a")
+            ;;
+    esac
+    i=$((i + 1))
+done
+if [ "${#args[@]}" -eq 0 ]; then
+    exec "$REAL"
+fi
+exec "$REAL" "${args[@]}"
