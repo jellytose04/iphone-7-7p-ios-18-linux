@@ -794,7 +794,7 @@ function get_se2_18_files
 		mv -f "$d/ota.zip" "$kept" || kept=
 	fi
 	rm -rf "${d:?}"
-	mkdir -p "$d/root" "$d/apps/Applications" "$d/x"
+	mkdir -p "$d/root" "$d/apps/Applications" "$d/x" "$d/tmp"
 
 	if [[ -n "$SE2_OTA" ]]
 	then
@@ -811,8 +811,11 @@ function get_se2_18_files
 	fi
 	[[ $(fsize "$ota") == $ota_se2_18_size ]] || { user_message "$ota is not the SE 2 18.7.8 OTA (size)"; exit 1 }
 	user_message 'extracting the iPhone files from the SE 2 18.7.8 OTA'
-	ipsw ota extract --confirm --pattern "$se2_18_pattern" -o "$d/x" "$ota" > "$d/ota_extract.log" 2>&1 \
+	# ipsw moves each extracted file from its temp dir (os.TempDir) into $d/x with rename(2); keep the temp dir on the
+	# same filesystem as $d, or it fails with "invalid cross-device link" when TMPDIR is not set and /tmp is another mount
+	TMPDIR="$d/tmp" ipsw ota extract --confirm --pattern "$se2_18_pattern" -o "$d/x" "$ota" > "$d/ota_extract.log" 2>&1 \
 		|| { user_message "SE 2 OTA extract failed (see $d/ota_extract.log)"; exit 1 }
+	rm -rf "$d/tmp"
 	local x=("$d/x"/*(/N))
 	(( ${#x} == 1 )) || { user_message 'SE 2 OTA extract: unexpected output layout'; exit 1 }
 	tar --no-mac-metadata -cf - -C "$x[1]" -T "$artifacts_path/se2_files_18.txt" | tar -xf - -C "$d/root" \
