@@ -469,9 +469,21 @@ function check_and_get_deps
 
 		user_message 'fetching shared dependencies'
 
-		curl -Lf 'https://github.com/verygenericname/SSHRD_Script/archive/d99ec4a19172b87d80fd9dea25eabf39291425a0.zip' | tar xf -
-		mv SSHRD_Script-* SSHRD_Script
-		curl -Lf 'https://github.com/verygenericname/sshtars/archive/9f9551a14a268148d920370635e9c1bce33bf49c.zip' | tar xf -
+		if [[ -n "$is_linux" ]]
+		then
+			# GNU tar cannot read zip archives (macOS bsdtar can), so use unzip on Linux
+			curl -Lf -o sshrd.zip 'https://github.com/verygenericname/SSHRD_Script/archive/d99ec4a19172b87d80fd9dea25eabf39291425a0.zip' || { user_message 'SSHRD_Script download failed'; exit 1; }
+			unzip -q -o sshrd.zip || { user_message 'SSHRD_Script unpack failed'; exit 1; }
+			rm -f sshrd.zip
+			mv SSHRD_Script-* SSHRD_Script
+			curl -Lf -o sshtars.zip 'https://github.com/verygenericname/sshtars/archive/9f9551a14a268148d920370635e9c1bce33bf49c.zip' || { user_message 'sshtars download failed'; exit 1; }
+			unzip -q -o sshtars.zip || { user_message 'sshtars unpack failed'; exit 1; }
+			rm -f sshtars.zip
+		else
+			curl -Lf 'https://github.com/verygenericname/SSHRD_Script/archive/d99ec4a19172b87d80fd9dea25eabf39291425a0.zip' | tar xf -
+			mv SSHRD_Script-* SSHRD_Script
+			curl -Lf 'https://github.com/verygenericname/sshtars/archive/9f9551a14a268148d920370635e9c1bce33bf49c.zip' | tar xf -
+		fi
 		mv sshtars-*/* SSHRD_Script/sshtars
 		rmdir sshtars-*
 		chmod +x SSHRD_Script/$ssh_os/*

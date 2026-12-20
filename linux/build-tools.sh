@@ -282,7 +282,7 @@ build_openra1n() {
                 echo "#include <stddef.h>" > "include/$file.h"
                 xxd -i "$file" | sed 's/unsigned int/size_t/' >> "include/$file.h"
             done
-            gcc -I./include -Wall -Wno-pointer-sign -Os -DHAVE_LIBUSB \
+            gcc -I./include -Wall -Wno-pointer-sign -Wno-unused-result -Os -DHAVE_LIBUSB \
                 openra1n.c lz4/lz4.c lz4/lz4hc.c -lusb-1.0 -o openra1n
         ) || die "openra1n build failed"
     fi
