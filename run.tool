@@ -351,6 +351,28 @@ function boot_ssh_ramdisk
 			user_message 'Check: systemctl status usbmuxd (after installing usbmuxd, replug the iPhone if needed)'
 			exit 1
 		fi
+		# Upstream SSHRD_Script: on Linux the systemd usbmuxd must be replaced by `usbmuxd -p -f` for the SSH ramdisk.
+		# Without -p (no lockdownd preflight) the SSH connection closes before the dropbear banner.
+		if [[ ! -e "$P/temp/usbmuxd_p" ]]
+		then
+			sudo -v || { user_message 'sudo is needed to restart usbmuxd for the SSH ramdisk'; exit 1; }
+			user_message 'restarting usbmuxd with -p (needed for the SSH ramdisk on Linux)'
+			sudo systemctl stop usbmuxd > /dev/null 2>&1 || true
+			sudo killall -9 usbmuxd > /dev/null 2>&1 || true
+			sleep 1
+			sudo usbmuxd -p -f > "$P/temp/usbmuxd.log" 2>&1 &
+			for i in {1..20}
+			do
+				[[ -S "$mux" ]] && break
+				sleep 0.5
+			done
+			if [[ ! -S "$mux" ]]
+			then
+				user_message "usbmuxd -p did not start (see $P/temp/usbmuxd.log)"
+				exit 1
+			fi
+			touch "$P/temp/usbmuxd_p"
+		fi
 	fi
 
 	killall iproxy 2> /dev/null || true
