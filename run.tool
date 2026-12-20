@@ -324,7 +324,14 @@ function boot_ssh_ramdisk
 	pushd SSHRD_Script > /dev/null
 	# 15.8.8 is Darwin 21: sshrd.sh's ramdisk build has no `-copyuid root` step there, so no password prompt
 	./sshrd.sh 15.8.8
-	boot_sshrd_images
+	if [[ -n "$is_linux" ]]
+	then
+		# Linux: use sshrd.sh's own boot command (the path upstream tests on Linux), and keep its output visible so an
+		# irecovery error is not hidden
+		./sshrd.sh boot || { popd > /dev/null; user_message 'the SSH ramdisk boot command failed'; exit 1; }
+	else
+		boot_sshrd_images
+	fi
 	popd > /dev/null
 
 	sleep 15
@@ -347,7 +354,7 @@ function boot_ssh_ramdisk
 	fi
 
 	killall iproxy 2> /dev/null || true
-	iproxy 2222 22 > /dev/null &
+	iproxy 2222 22 > "$P/temp/iproxy.log" 2>&1 &
 
 	sleep 5
 }
@@ -362,10 +369,13 @@ function ios_ssh
 		sleep 5
 	done
 
+	if [[ -s "$P/temp/iproxy.log" ]]
+	then
+		user_message "iproxy: $(tr '\n' ' ' < "$P/temp/iproxy.log")"
+	fi
 	user_message 'giving up'
 	exit 1
 }
-
 function ios_ssh_try
 {
 	sshpass -p alpine ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -p 2222 root@localhost "$@"
