@@ -79,7 +79,7 @@ Useful options (all listed in the header of `run.tool`):
 - The macOS-only commands in `run.tool` and the `tools/` scripts are replaced by small scripts in `linux/bin`: `PlistBuddy`, `plutil`, `lsbom`, `otool`, `codesign`, `hdiutil`, `shasum`, `xattr`, `devicetree-parse`, `devicetree-repack` and a BSD-to-GNU `tar` wrapper.
 - `hdiutil` mounts APFS images (raw or `.dmg`) with `apfs-fuse`. HFS+ `.dmg` images (for example `binpack.dmg`) are unpacked into the mountpoint with `dmg` and `hfsplus`; `hdiutil detach` empties it again.
 - The `rd17` Data-split ramdisk is built as a raw HFSX image with `mkfs.hfsplus` (hfsprogs) and `hfsplus`. Because PongoOS limits image uploads, `run.tool` sends it LZMA-compressed (`xz --format=lzma`) and passes the uncompressed size to `ramdisk`.
-- `openra1n` is rebuilt from source; `linux/build-tools.sh` uses `clang` for the Mach-O payload objects and falls back to `zig` when `clang` cannot target `aarch64-apple-darwin`.
+- `openra1n` is rebuilt from source; `linux/build-tools.sh` uses `clang` for the Mach-O payload objects and falls back to `zig` when `clang` cannot target `aarch64-apple-darwin`. On Linux, `linux/build-tools.sh` patches `openra1n` so `openra1n Pongo.bin boot` does not require `libusb_set_configuration` to succeed in the yoloDFU state, and `run.tool` uses that command instead of `palera1n` to load PongoOS (palera1n v2.4's bundled libirecovery cannot read the USB serial string there and waits for devices forever).
 
 ## What works / what doesn't
 

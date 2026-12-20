@@ -1989,7 +1989,16 @@ function boot_device
 		break
 	done
 
-	"$palera1n_bin" -f -p -k Pongo.bin
+	if [[ -n "$is_linux" ]]
+	then
+		# palera1n v2.4's bundled libirecovery cannot read the USB serial string on Linux in this DFU state
+		# (LIBUSB_ERROR_TIMEOUT), so it never sees the device. openra1n boot sends PongoOS directly.
+		user_message 'booting PongoOS (openra1n)'
+		timeout 60 openra1n "$PWD/Pongo.bin" boot || { user_message 'openra1n boot failed'; exit 1; }
+		sleep 2
+	else
+		"$palera1n_bin" -f -p -k Pongo.bin
+	fi
 
 	local rd_arg=
 	[[ -n "$rd_ramdisk_size" ]] && rd_arg=" $rd_ramdisk_size"

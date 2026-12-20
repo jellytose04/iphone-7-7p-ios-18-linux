@@ -227,8 +227,8 @@ build_gaster() {
 }
 
 # ---------------------------------------------------------------- openra1n
+OPENRA1N_PATCH=pongo-boot-cfg-1
 build_openra1n() {
-    [ -x "$bin/openra1n" ] && return 0
     need_cmd gcc
     need_cmd xxd
     local src="$cache/openra1n-fc33c77"
@@ -240,6 +240,44 @@ build_openra1n() {
             | tar xz -C "$cache/openra1n-x" || die "openra1n download failed"
         mv "$cache/openra1n-x/openra1n-fc33c77f06008673beade8e8e254057095790654" "$src"
         rm -rf "$cache/openra1n-x"
+    fi
+    if [ "$(cat "$bin/.openra1n-patch" 2>/dev/null || true)" = "$OPENRA1N_PATCH" ] && [ -x "$bin/openra1n" ]; then
+        return 0
+    fi
+    # Linux fix: in the yoloDFU state the iPhone does not answer the USB serial string request and
+    # libusb_set_configuration(1) may fail. "openra1n boot" (send PongoOS) only needs the open handle.
+    if ! grep -q 'pongo-boot-cfg-patch' "$src/openra1n.c"; then
+        msg "patching openra1n for Linux DFU boot"
+        python3 - "$src/openra1n.c" <<'PY' || die "openra1n patch failed"
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = '''            if((handle->device = libusb_open_device_with_vid_pid(NULL, handle->vid, handle->pid)) != NULL)
+            {
+                if(libusb_set_configuration(handle->device, 1) == LIBUSB_SUCCESS && (usb_check_cb == NULL || usb_check_cb(handle, arg)))
+                {
+                    return true;
+                }
+                libusb_close(handle->device);
+            }
+            sleep_ms(usb_timeout);'''
+new = '''            if((handle->device = libusb_open_device_with_vid_pid(NULL, handle->vid, handle->pid)) != NULL)
+            {
+                /* pongo-boot-cfg-patch: yoloDFU on Linux may reject set_configuration */
+                int cfg = libusb_set_configuration(handle->device, 1);
+                if (cfg != LIBUSB_SUCCESS) LOG_DEBUG("libusb_set_configuration: %s", libusb_error_name(cfg));
+                if ((cfg == LIBUSB_SUCCESS || usb_check_cb == NULL) && (usb_check_cb == NULL || usb_check_cb(handle, arg)))
+                {
+                    return true;
+                }
+                libusb_close(handle->device);
+            }
+            else LOG_DEBUG("waiting for device %04x:%04x", handle->vid, handle->pid);
+            sleep_ms(usb_timeout);'''
+assert old in s, "openra1n wait_usb_handle pattern not found"
+open(p, "w").write(s.replace(old, new, 1))
+PY
+        rm -f "$src/openra1n" "$bin/openra1n"
     fi
     # assembler for the aarch64 Mach-O payload objects: clang if it can target
     # Apple Mach-O, else zig (pip install ziglang) as a fallback
@@ -300,6 +338,7 @@ build_openra1n() {
         ) || die "openra1n build failed"
     fi
     install_tool "$src/openra1n" openra1n
+    echo "$OPENRA1N_PATCH" > "$bin/.openra1n-patch"
 }
 
 # ---------------------------------------------------------------- iBootpatch2 (SSV fork)
@@ -388,7 +427,7 @@ for fn in build_ipsw build_rcodesign build_ldid build_legacy_hfs build_apfs_fuse
         build_legacy_hfs) [ -x "$bin/hfsplus" ] && [ -x "$bin/dmg" ] && continue ;;
         build_apfs_fuse) [ -x "$bin/apfs-fuse" ] && [ "$(cat "$bin/.apfs-fuse-rootfix" 2>/dev/null || true)" = "$APFS_FUSE_FIX" ] && continue ;;
         build_gaster) [ -x "$bin/gaster" ] && continue ;;
-        build_openra1n) [ -x "$bin/openra1n" ] && continue ;;
+        build_openra1n) [ -x "$bin/openra1n" ] && [ "$(cat "$bin/.openra1n-patch" 2>/dev/null || true)" = "$OPENRA1N_PATCH" ] && continue ;;
         build_ibootpatch2) [ -x "$bin/iBootpatch2" ] && continue ;;
         build_pongoterm) [ -x "$bin/pongoterm" ] && continue ;;
         build_lzvn) [ -x "$bin/lzvn" ] && continue ;;
