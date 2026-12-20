@@ -41,6 +41,7 @@ pkgs=(
     xz-utils
     psmisc
     usbutils
+    usbmuxd
     pkg-config
     make
     cmake

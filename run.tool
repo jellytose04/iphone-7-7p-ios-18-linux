@@ -315,6 +315,12 @@ function boot_sshrd_images
 
 function boot_ssh_ramdisk
 {
+	if [[ -n "$is_linux" ]]
+	then
+		# iproxy talks to the phone through the usbmuxd daemon (as on macOS); Ubuntu does not install it by default
+		command -v usbmuxd > /dev/null 2>&1 \
+			|| { user_message 'usbmuxd is not installed. Run: sudo apt-get install -y usbmuxd (then run ./run.tool again)'; exit 1; }
+	fi
 	pushd SSHRD_Script > /dev/null
 	# 15.8.8 is Darwin 21: sshrd.sh's ramdisk build has no `-copyuid root` step there, so no password prompt
 	./sshrd.sh 15.8.8
@@ -322,6 +328,23 @@ function boot_ssh_ramdisk
 	popd > /dev/null
 
 	sleep 15
+
+	if [[ -n "$is_linux" ]]
+	then
+		# usbmuxd starts from the udev rules when the ramdisk device appears; wait for its socket
+		local mux=/var/run/usbmuxd i
+		for i in {1..30}
+		do
+			[[ -S "$mux" ]] && break
+			sleep 1
+		done
+		if [[ ! -S "$mux" ]]
+		then
+			user_message "usbmuxd is not running (no $mux socket)"
+			user_message 'Check: systemctl status usbmuxd (after installing usbmuxd, replug the iPhone if needed)'
+			exit 1
+		fi
+	fi
 
 	killall iproxy 2> /dev/null || true
 	iproxy 2222 22 > /dev/null &
