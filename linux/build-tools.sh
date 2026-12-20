@@ -151,8 +151,15 @@ build_legacy_hfs() {
 }
 
 # ---------------------------------------------------------------- apfs-fuse
+# apfs-fuse exposes APFS inode 1 (a wrapper holding only 'root' and 'private-dir') as the FUSE mount root, but macOS
+# mounts show the volume root (inode 2) directly.  linux/apfs-fuse-rootfix.py patches its lookup/readdir/xattr calls.
+# Bump APFS_FUSE_FIX when the patch changes: an installed binary with an older stamp is rebuilt.
+APFS_FUSE_FIX=1
 build_apfs_fuse() {
-    [ -x "$bin/apfs-fuse" ] && return 0
+    local fix="$bin/.apfs-fuse-rootfix"
+    if [ -x "$bin/apfs-fuse" ] && [ "$(cat "$fix" 2>/dev/null || true)" = "$APFS_FUSE_FIX" ]; then
+        return 0
+    fi
     need_cmd cmake
     need_cmd gcc
     need_cmd g++
@@ -169,6 +176,11 @@ build_apfs_fuse() {
         curl -Lfs "https://github.com/lzfse/lzfse/archive/e634ca58b4821d9f3d560cdc6df5dec02ffc93fd.tar.gz" \
             | tar xz --strip-components=1 -C "$src/3rdparty/lzfse" || die "lzfse download failed"
     fi
+    if ! grep -q APFS_FUSE_ROOTFIX "$src/apfsfuse/ApfsFuse.cpp" 2>/dev/null; then
+        msg "patching apfs-fuse (mount root = APFS volume root)"
+        python3 "$here/apfs-fuse-rootfix.py" "$src/apfsfuse/ApfsFuse.cpp" || die "apfs-fuse patch failed"
+        rm -f "$cache/apfs-fuse-build/apfs-fuse"
+    fi
     if [ ! -x "$cache/apfs-fuse-build/apfs-fuse" ]; then
         msg "building apfs-fuse (cmake)"
         cmake -S "$src" -B "$cache/apfs-fuse-build" -DCMAKE_BUILD_TYPE=Release \
@@ -178,6 +190,7 @@ build_apfs_fuse() {
             || { tail -30 "$cache/apfs-fuse.log" >&2; die "apfs-fuse build failed"; }
     fi
     install_tool "$cache/apfs-fuse-build/apfs-fuse" apfs-fuse
+    echo "$APFS_FUSE_FIX" > "$fix"
 }
 
 # ---------------------------------------------------------------- gaster
@@ -363,7 +376,7 @@ for fn in build_ipsw build_rcodesign build_ldid build_legacy_hfs build_apfs_fuse
         build_rcodesign) [ -x "$bin/rcodesign" ] && continue ;;
         build_ldid) [ -x "$bin/ldid" ] && continue ;;
         build_legacy_hfs) [ -x "$bin/hfsplus" ] && [ -x "$bin/dmg" ] && continue ;;
-        build_apfs_fuse) [ -x "$bin/apfs-fuse" ] && continue ;;
+        build_apfs_fuse) [ -x "$bin/apfs-fuse" ] && [ "$(cat "$bin/.apfs-fuse-rootfix" 2>/dev/null || true)" = "$APFS_FUSE_FIX" ] && continue ;;
         build_gaster) [ -x "$bin/gaster" ] && continue ;;
         build_openra1n) [ -x "$bin/openra1n" ] && continue ;;
         build_ibootpatch2) [ -x "$bin/iBootpatch2" ] && continue ;;

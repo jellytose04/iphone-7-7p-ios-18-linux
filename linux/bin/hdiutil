@@ -113,8 +113,9 @@ def extract_hfs(raw, mnt):
     # hfsplus extractall <path-in-image> writes the tree into the current directory
     r = subprocess.run([hfs, os.path.abspath(raw), 'extractall', '/'], cwd=mnt,
                        capture_output=True, text=True)
-    if r.returncode != 0 or 'No such file' in (r.stderr or '') or 'No such file' in (r.stdout or ''):
-        die('hfsplus extractall failed: %s' % (r.stderr or r.stdout).strip())
+    msg = (r.stderr or r.stdout or '').strip()
+    if r.returncode != 0 or 'No such file' in msg or not os.listdir(mnt):
+        die('hfsplus extractall failed: %s' % (msg[-500:] or 'no files were extracted'))
 
 
 def attach(args):
@@ -163,14 +164,19 @@ def attach(args):
             if not dmg:
                 die('cannot mount %s with apfs-fuse (%s) and dmg is not available' % (image, msg.strip()))
             raw = os.path.join(STATE_DIR, 'raw-%d.img' % os.getpid())
-            r = subprocess.run([dmg, 'extract', image, raw], capture_output=True, text=True)
-            if r.returncode != 0:
-                die('dmg extract failed: %s' % (r.stderr or r.stdout).strip())
-            extract_hfs(raw, mnt)
             try:
-                os.unlink(raw)
-            except OSError:
-                pass
+                r = subprocess.run([dmg, 'extract', image, raw], capture_output=True, text=True)
+                if r.returncode != 0:
+                    die('dmg extract failed: %s' % (r.stderr or r.stdout).strip())
+                # hfsplus cannot read APFS: report the apfs-fuse error instead of an empty HFS+ extract
+                if detect_image(raw) == 'apfs':
+                    die('apfs-fuse could not mount %s (%s)' % (image, msg.strip() or 'mount failed'))
+                extract_hfs(raw, mnt)
+            finally:
+                try:
+                    os.unlink(raw)
+                except OSError:
+                    pass
             mode = 'extract'
     elif kind == 'apfs':
         proc, msg = mount_apfs(image, mnt)
@@ -180,6 +186,15 @@ def attach(args):
     else:
         extract_hfs(image, mnt)
         mode = 'extract'
+    # an empty mount is a failed mount, not an image with no files: fail here, not later in find
+    if mode == 'fuse':
+        try:
+            entries = os.listdir(mnt)
+        except OSError:
+            entries = []
+        if not entries:
+            detach([mnt])
+            die('apfs-fuse mounted %s but the mount is empty (check fuse3 and /dev/fuse)' % image)
     # remember how it was mounted
     with open(os.path.join(STATE_DIR, os.path.basename(mnt) + '.mode'), 'w') as f:
         f.write(mode + '\n')
