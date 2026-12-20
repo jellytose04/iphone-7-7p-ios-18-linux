@@ -2318,6 +2318,10 @@ function run_rd17
 		csize="$(fsize rd17.dmg.lzma)"
 		(( csize < 128 * 1024 * 1024 )) \
 			|| { user_message "compressed rd17.dmg is $csize bytes, over pongo's 128 MiB upload limit"; exit 1 }
+		# the release Pongo.bin's ramdisk command ignores the size argument and copies the LZMA bytes
+		# as a raw ramdisk; linux/Pongo-compressed.bin (rebuilt Turdus PongoOS) decompresses them
+		[[ -s "$P/linux/Pongo-compressed.bin" ]] || { user_message 'missing linux/Pongo-compressed.bin'; exit 1; }
+		cp -f "$P/linux/Pongo-compressed.bin" Pongo.bin
 		rd_file=rd17.dmg.lzma
 		rd_ramdisk_size="$rdsize"
 		user_message "rd17 upload: $csize bytes compressed, $rdsize bytes uncompressed"
