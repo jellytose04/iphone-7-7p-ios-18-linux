@@ -227,7 +227,7 @@ build_gaster() {
 }
 
 # ---------------------------------------------------------------- openra1n
-OPENRA1N_PATCH=pongo-boot-cfg-1
+OPENRA1N_PATCH=pongo-boot-cfg-timeout-2
 build_openra1n() {
     need_cmd gcc
     need_cmd xxd
@@ -244,15 +244,18 @@ build_openra1n() {
     if [ "$(cat "$bin/.openra1n-patch" 2>/dev/null || true)" = "$OPENRA1N_PATCH" ] && [ -x "$bin/openra1n" ]; then
         return 0
     fi
-    # Linux fix: in the yoloDFU state the iPhone does not answer the USB serial string request and
-    # libusb_set_configuration(1) may fail. "openra1n boot" (send PongoOS) only needs the open handle.
-    if ! grep -q 'pongo-boot-cfg-patch' "$src/openra1n.c"; then
-        msg "patching openra1n for Linux DFU boot"
-        python3 - "$src/openra1n.c" <<'PY' || die "openra1n patch failed"
+    # Linux fixes:
+    #  - in the yoloDFU state the iPhone does not answer the USB serial string request and
+    #    libusb_set_configuration(1) may fail; "openra1n boot" (send PongoOS) only needs the open handle.
+    #  - "openra1n boot" must set the libusb timeout like the normal path does; on Linux the old
+    #    alarm(1) signal interrupts the libusb control ioctl, so use a longer alarm.
+    msg "patching openra1n for Linux DFU boot"
+    python3 - "$src/openra1n.c" <<'PY' || die "openra1n patch failed"
 import sys
 p = sys.argv[1]
 s = open(p).read()
-old = '''            if((handle->device = libusb_open_device_with_vid_pid(NULL, handle->vid, handle->pid)) != NULL)
+if 'pongo-boot-cfg-patch' not in s:
+    old = '''            if((handle->device = libusb_open_device_with_vid_pid(NULL, handle->vid, handle->pid)) != NULL)
             {
                 if(libusb_set_configuration(handle->device, 1) == LIBUSB_SUCCESS && (usb_check_cb == NULL || usb_check_cb(handle, arg)))
                 {
@@ -261,7 +264,7 @@ old = '''            if((handle->device = libusb_open_device_with_vid_pid(NULL, 
                 libusb_close(handle->device);
             }
             sleep_ms(usb_timeout);'''
-new = '''            if((handle->device = libusb_open_device_with_vid_pid(NULL, handle->vid, handle->pid)) != NULL)
+    new = '''            if((handle->device = libusb_open_device_with_vid_pid(NULL, handle->vid, handle->pid)) != NULL)
             {
                 /* pongo-boot-cfg-patch: yoloDFU on Linux may reject set_configuration */
                 int cfg = libusb_set_configuration(handle->device, 1);
@@ -274,11 +277,31 @@ new = '''            if((handle->device = libusb_open_device_with_vid_pid(NULL, 
             }
             else LOG_DEBUG("waiting for device %04x:%04x", handle->vid, handle->pid);
             sleep_ms(usb_timeout);'''
-assert old in s, "openra1n wait_usb_handle pattern not found"
-open(p, "w").write(s.replace(old, new, 1))
+    assert old in s, "openra1n wait_usb_handle pattern not found"
+    s = s.replace(old, new, 1)
+if 'pongo-boot-timeout-patch' not in s:
+    old_boot = '''        if (strcmp(argv[2], "boot") == 0)
+        {
+            LOG_INFO("Booting pongoOS from yoloDFU mode");
+            usb_handle_t handle;'''
+    new_boot = '''        if (strcmp(argv[2], "boot") == 0)
+        {
+            LOG_INFO("Booting pongoOS from yoloDFU mode");
+            /* pongo-boot-timeout-patch: the boot branch must set the libusb timeout too */
+            usb_timeout = 5;
+            usb_abort_timeout_min = 0;
+            usb_handle_t handle;'''
+    assert old_boot in s, "openra1n boot branch pattern not found"
+    s = s.replace(old_boot, new_boot, 1)
+    old_alarm = '''        signal(SIGALRM, sig_handler);
+        alarm(1);'''
+    new_alarm = '''        signal(SIGALRM, sig_handler);
+        alarm(30); /* pongo-boot-timeout-patch: Linux SIGALRM interrupts libusb ioctls */'''
+    assert old_alarm in s, "openra1n alarm(1) pattern not found"
+    s = s.replace(old_alarm, new_alarm, 1)
+open(p, "w").write(s)
 PY
-        rm -f "$src/openra1n" "$bin/openra1n"
-    fi
+    rm -f "$src/openra1n" "$bin/openra1n"
     # assembler for the aarch64 Mach-O payload objects: clang if it can target
     # Apple Mach-O, else zig (pip install ziglang) as a fallback
     local asm_kind='' asm_cmd='' z
@@ -436,6 +459,10 @@ for fn in build_ipsw build_rcodesign build_ldid build_legacy_hfs build_apfs_fuse
     ANY=1
     "$fn"
 done
+# palera1n is downloaded by run.tool into deps/; patch an existing copy for the Linux yoloDFU serial timeout.
+if [ -x "$root/deps/palera1n-linux" ]; then
+    python3 "$here/patch_palera1n.py" "$root/deps/palera1n-linux" || die "palera1n patch failed"
+fi
 if [ "$ANY" = 0 ]; then
     msg "all Linux host tools are already in deps/bin"
 fi

@@ -602,6 +602,9 @@ function check_and_get_deps
 				|| { user_message 'palera1n download failed'; exit 1; }
 			chmod +x "$deps_path/palera1n-linux"
 		fi
+		# v2.4's bundled libirecovery drops the yoloDFU device on a USB serial string timeout on Linux.
+		python3 "$P/linux/patch_palera1n.py" "$deps_path/palera1n-linux" \
+			|| { user_message 'palera1n patch failed'; exit 1; }
 	fi
 
 	# small firmware files over HTTP ranges, each fetched once (incremental)
@@ -1985,19 +1988,44 @@ function boot_device
 			sleep 2
 			continue
 		fi
+		if [[ -n "$yolo_err" ]]
+		then
+			user_message "  irecovery -f note: $yolo_err"
+		fi
 
 		break
 	done
 
+	# Linux: checkra1n (inside palera1n) needs the USB serial string, which it reads from sysfs. When the
+	# yoloDFU device has no cached serial there, use openra1n boot instead (no serial needed).
+	local sys_serial= d
 	if [[ -n "$is_linux" ]]
 	then
-		# palera1n v2.4's bundled libirecovery cannot read the USB serial string on Linux in this DFU state
-		# (LIBUSB_ERROR_TIMEOUT), so it never sees the device. openra1n boot sends PongoOS directly.
-		user_message 'booting PongoOS (openra1n)'
+		for d in /sys/bus/usb/devices/*
+		do
+			[[ -r "$d/idVendor" && -r "$d/idProduct" ]] || continue
+			[[ "$(<"$d/idVendor")" == 05ac && "$(<"$d/idProduct")" == 1227 ]] || continue
+			[[ -r "$d/serial" ]] && sys_serial="$(<"$d/serial")"
+			break
+		done
+	fi
+	if [[ -n "$is_linux" && -z "$sys_serial" ]]
+	then
+		user_message 'booting PongoOS (openra1n boot, no DFU serial in sysfs)'
 		timeout 60 openra1n "$PWD/Pongo.bin" boot || { user_message 'openra1n boot failed'; exit 1; }
-		sleep 2
 	else
-		"$palera1n_bin" -f -p -k Pongo.bin
+		if [[ -n "$is_linux" ]]
+		then
+			# palera1n v2.4's bundled libirecovery drops the yoloDFU device when its USB serial read times out
+			# on Linux. linux/patch_palera1n.py makes that non-fatal, so palera1n runs its embedded checkra1n
+			# and sends PongoOS exactly as on macOS.
+			user_message 'booting PongoOS (palera1n)'
+		fi
+		"$palera1n_bin" -f -p -k Pongo.bin || { user_message 'palera1n failed'; exit 1; }
+	fi
+	if [[ -n "$is_linux" ]]
+	then
+		sleep 2
 	fi
 
 	local rd_arg=
