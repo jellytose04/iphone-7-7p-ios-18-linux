@@ -371,9 +371,17 @@ function zip_get
 	local d="${deps_path:?}/.zip_get"
 	user_message "fetching ${2:t}"
 	rm -rf "${d:?}"; mkdir -p "$d"
-	( cd "$d" && "$deps_path/SSHRD_Script/$ssh_os/pzb" -g "$2" "$1" ) || true
-	[[ -s "$d/${2:t}" ]] || { user_message "failed to fetch $2"; exit 1 }
-	mv "$d/${2:t}" "$3"
+	if [[ -n "$is_linux" ]]
+	then
+		# pzb loads the whole member into RAM, so the multi-GB dmg.aea images fail with "download failed".
+		# remotezip.py streams the member from the remote IPSW with HTTP range requests instead.
+		python3 "$P/linux/remotezip.py" "$1" "$2" "$3" || { user_message "failed to fetch $2"; exit 1 }
+		[[ -s "$3" ]] || { user_message "failed to fetch $2"; exit 1 }
+	else
+		( cd "$d" && "$deps_path/SSHRD_Script/$ssh_os/pzb" -g "$2" "$1" ) || true
+		[[ -s "$d/${2:t}" ]] || { user_message "failed to fetch $2"; exit 1 }
+		mv "$d/${2:t}" "$3"
+	fi
 	rm -rf "${d:?}"
 }
 
