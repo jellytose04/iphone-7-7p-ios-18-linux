@@ -455,7 +455,7 @@ function check_and_get_deps
 		bash "$P/linux/build-tools.sh" > "$P/temp/build-tools.log" 2>&1 \
 			|| { tail -20 "$P/temp/build-tools.log" >&2; user_message "Linux host tools build failed (see $P/temp/build-tools.log); run linux/setup-linux.sh first"; exit 1; }
 		local lt
-		for lt in ipsw rcodesign ldid gaster openra1n iBootpatch2 pongoterm lzvn hfsplus dmg apfs-fuse
+		for lt in ipsw rcodesign ldid gaster openra1n iBootpatch2 pongoterm lzvn hfsplus dmg apfs-fuse aa
 		do
 			[[ -x "$deps_path/bin/$lt" ]] || { user_message "missing Linux tool: deps/bin/$lt"; exit 1; }
 		done
@@ -783,16 +783,27 @@ se2_18_pattern='^(Library/Wallpaper/Collections|Library/Wallpaper/DefaultWallpap
 # The OTA (6.6 GB, or SE2_OTA=<local zip>) and the 18.6.2 root image are deleted once the files are copied.
 function get_se2_18_files
 {
-	local d="$deps_path/se2_18" free_gb ota app
+	local d="$deps_path/se2_18" free_gb ota app kept=
 	[[ -e "$d/.complete" ]] && return
 	free_gb=$(( $(df -k "$deps_path" | awk 'NR == 2 { print $4 }') / 1024 / 1024 ))
 	(( free_gb >= 20 )) || { user_message "the iPhone SE 2 iOS 18 files need about 20 GB free while fetching; only $free_gb GB free"; exit 1 }
+	# keep a complete OTA from an earlier failed run (for example when the extract step failed): no second 6.6 GB download
+	if [[ -z "$SE2_OTA" && -s "$d/ota.zip" && $(fsize "$d/ota.zip") == $ota_se2_18_size ]]
+	then
+		kept="$deps_path/se2_18_ota.keep"
+		mv -f "$d/ota.zip" "$kept" || kept=
+	fi
 	rm -rf "${d:?}"
 	mkdir -p "$d/root" "$d/apps/Applications" "$d/x"
 
 	if [[ -n "$SE2_OTA" ]]
 	then
 		ota="$SE2_OTA"
+	elif [[ -n "$kept" ]]
+	then
+		ota="$d/ota.zip"
+		mv -f "$kept" "$ota" || { user_message 'cannot restore the saved SE 2 18.7.8 OTA'; exit 1; }
+		user_message 'using the iPhone SE 2 18.7.8 OTA from the last run'
 	else
 		ota="$d/ota.zip"
 		user_message 'fetching the iPhone SE 2 18.7.8 OTA, 6.6 GB (deleted once the needed files are copied)'

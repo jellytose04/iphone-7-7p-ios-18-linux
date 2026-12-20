@@ -367,10 +367,20 @@ build_lzvn() {
     rm -f "$cache/lzvn.tz" "$cache/lzvn.to"
 }
 
+# ---------------------------------------------------------------- aa
+# Apple's `aa` (Apple Archive CLI) is not on Linux.  ipsw ota extract --pattern runs
+# `aa extract -d DIR -include-regex PATTERN` on the payloadv2 members; linux/aa.py is a small
+# streaming replacement (pbzx/xz + raw Apple Archive entries, Python stdlib only).
+build_aa() {
+    [ -x "$bin/aa" ] && cmp -s "$here/aa.py" "$bin/aa" && return 0
+    msg "installing aa (Apple Archive extractor for ipsw)"
+    install_tool "$here/aa.py" aa
+}
+
 # ---------------------------------------------------------------- run all
 ANY=0
 for fn in build_ipsw build_rcodesign build_ldid build_legacy_hfs build_apfs_fuse \
-          build_gaster build_openra1n build_ibootpatch2 build_pongoterm build_lzvn; do
+          build_gaster build_openra1n build_ibootpatch2 build_pongoterm build_lzvn build_aa; do
     case "$fn" in
         build_ipsw) [ -x "$bin/ipsw" ] && continue ;;
         build_rcodesign) [ -x "$bin/rcodesign" ] && continue ;;
@@ -382,6 +392,7 @@ for fn in build_ipsw build_rcodesign build_ldid build_legacy_hfs build_apfs_fuse
         build_ibootpatch2) [ -x "$bin/iBootpatch2" ] && continue ;;
         build_pongoterm) [ -x "$bin/pongoterm" ] && continue ;;
         build_lzvn) [ -x "$bin/lzvn" ] && continue ;;
+        build_aa) [ -x "$bin/aa" ] && cmp -s "$here/aa.py" "$bin/aa" && continue ;;
     esac
     ANY=1
     "$fn"
