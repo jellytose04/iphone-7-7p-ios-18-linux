@@ -227,7 +227,7 @@ build_gaster() {
 }
 
 # ---------------------------------------------------------------- openra1n
-OPENRA1N_PATCH=pongo-boot-cfg-timeout-2
+OPENRA1N_PATCH=pongo-boot-cfg-timeout-3
 build_openra1n() {
     need_cmd gcc
     need_cmd xxd
@@ -249,6 +249,7 @@ build_openra1n() {
     #    libusb_set_configuration(1) may fail; "openra1n boot" (send PongoOS) only needs the open handle.
     #  - "openra1n boot" must set the libusb timeout like the normal path does; on Linux the old
     #    alarm(1) signal interrupts the libusb control ioctl, so use a longer alarm.
+    #  - a stale USB handle after the yoloDFU device resets times out on every transfer; reopen it.
     msg "patching openra1n for Linux DFU boot"
     python3 - "$src/openra1n.c" <<'PY' || die "openra1n patch failed"
 import sys
@@ -299,6 +300,35 @@ if 'pongo-boot-timeout-patch' not in s:
         alarm(30); /* pongo-boot-timeout-patch: Linux SIGALRM interrupts libusb ioctls */'''
     assert old_alarm in s, "openra1n alarm(1) pattern not found"
     s = s.replace(old_alarm, new_alarm, 1)
+if 'pongo-boot-retry-patch' not in s:
+    old_retry = '''                if(transfer_ret.ret == USB_TRANSFER_TIMEOUT)
+                {
+                    LOG_DEBUG("retrying at len = %zu", len);
+                    sleep_ms(100);
+                    goto retry;
+                }'''
+    new_retry = '''                if(transfer_ret.ret == USB_TRANSFER_TIMEOUT)
+                {
+                    /* pongo-boot-retry-patch: reopen a stale USB handle instead of timing out forever */
+                    static unsigned boot_timeout_count;
+                    LOG_DEBUG("retrying at len = %zu", len);
+                    sleep_ms(100);
+                    if (++boot_timeout_count % 3 == 0)
+                    {
+                        LOG_DEBUG("reopening USB device at len = %zu", len);
+                        if (handle->device != NULL)
+                        {
+                            libusb_close(handle->device);
+                            handle->device = NULL;
+                        }
+                        libusb_exit(NULL);
+                        init_usb_handle(handle, APPLE_VID, DFU_MODE_PID);
+                        wait_usb_handle(handle, NULL, NULL);
+                    }
+                    goto retry;
+                }'''
+    assert old_retry in s, "openra1n retry pattern not found"
+    s = s.replace(old_retry, new_retry, 1)
 open(p, "w").write(s)
 PY
     rm -f "$src/openra1n" "$bin/openra1n"
