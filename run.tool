@@ -1996,31 +1996,15 @@ function boot_device
 		break
 	done
 
-	# Linux: checkra1n (inside palera1n) needs the USB serial string, which it reads from sysfs. When the
-	# yoloDFU device has no cached serial there, use openra1n boot instead (no serial needed).
-	local sys_serial= d
+	# Linux: palera1n's embedded checkra1n re-runs checkm8 on the yoloDFU device and can fail on Linux
+	# ("Sanity check transfer failed ... -status_exploit_sanity_check_transfer_error"); its libirecovery also
+	# needs a USB serial string that yoloDFU may not have. openra1n boot uploads PongoOS over yoloDFU directly
+	# and needs no serial, so Linux always uses it. macOS keeps palera1n.
 	if [[ -n "$is_linux" ]]
 	then
-		for d in /sys/bus/usb/devices/*
-		do
-			[[ -r "$d/idVendor" && -r "$d/idProduct" ]] || continue
-			[[ "$(<"$d/idVendor")" == 05ac && "$(<"$d/idProduct")" == 1227 ]] || continue
-			[[ -r "$d/serial" ]] && sys_serial="$(<"$d/serial")"
-			break
-		done
-	fi
-	if [[ -n "$is_linux" && -z "$sys_serial" ]]
-	then
-		user_message 'booting PongoOS (openra1n boot, no DFU serial in sysfs)'
-		timeout 60 openra1n "$PWD/Pongo.bin" boot || { user_message 'openra1n boot failed'; exit 1; }
+		user_message 'booting PongoOS (openra1n boot)'
+		timeout 60 openra1n "$PWD/Pongo.bin" boot || { user_message 'openra1n boot failed (force-restart the iPhone, enter DFU again and re-run)'; exit 1; }
 	else
-		if [[ -n "$is_linux" ]]
-		then
-			# palera1n v2.4's bundled libirecovery drops the yoloDFU device when its USB serial read times out
-			# on Linux. linux/patch_palera1n.py makes that non-fatal, so palera1n runs its embedded checkra1n
-			# and sends PongoOS exactly as on macOS.
-			user_message 'booting PongoOS (palera1n)'
-		fi
 		"$palera1n_bin" -f -p -k Pongo.bin || { user_message 'palera1n failed'; exit 1; }
 	fi
 	if [[ -n "$is_linux" ]]
