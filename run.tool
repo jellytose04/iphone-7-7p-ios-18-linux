@@ -2319,8 +2319,43 @@ function run_rd17
 	copy_sep
 	user_message 'about to split the data + user volumes. \e[4mif this fails for any reason, retry with RD17=1 ./run.tool\e[24m'
 	boot_device
-	user_message 'the split ramdisk is running; this takes a few minutes. once it reboots back to recovery, you may re-run the script to boot iOS 18.'
-	rm -f "$persistent_path/needs_rd17"
+	if [[ -n "$is_linux" ]]
+	then
+		# Do not drop needs_rd17 when PongoOS disconnects: the split ramdisk is only starting then. Wait for the
+		# phone to come back to Recovery mode and ask whether the SUMMARY showed the split, so a failed or skipped
+		# split does not let the next normal boot run on unsplit Data (it would reboot back to Recovery).
+		user_message 'the split ramdisk is running; this takes a few minutes.'
+		user_message 'wait for the phone to show the RD17 SUMMARY and reboot to Recovery mode (do not re-run yet)...'
+		local waited=0
+		while (( waited < 900 ))
+		do
+			if [[ "$(irecovery -q 2> /dev/null)" == *'MODE: Recovery'* ]]
+			then
+				break
+			fi
+			sleep 3
+			waited=$(( waited + 3 ))
+		done
+		if [[ "$(irecovery -q 2> /dev/null)" == *'MODE: Recovery'* ]]
+		then
+			user_message 'the phone is back in Recovery mode.'
+			if user_prompt_yes_no 'did the RD17 SUMMARY show the split SUCCESS and a "User" volume?'
+			then
+				rm -f "$persistent_path/needs_rd17"
+				user_message 'split confirmed. run ./run.tool (answer y) to boot iOS 18.'
+			else
+				user_message 'split not confirmed: needs_rd17 is kept. wait for Recovery mode, then run RD17=1 ./run.tool again.'
+				exit 1
+			fi
+		else
+			user_message 'the phone did not return to Recovery mode within 15 minutes. Check the phone screen.'
+			user_message "if the RD17 SUMMARY showed SUCCESS, remove the marker yourself: rm -f ${persistent_path:t}/needs_rd17"
+			exit 1
+		fi
+	else
+		user_message 'the split ramdisk is running; this takes a few minutes. once it reboots back to recovery, you may re-run the script to boot iOS 18.'
+		rm -f "$persistent_path/needs_rd17"
+	fi
 }
 
 # RD17=1: run the Data split on an installed iPhone (see run_rd17).
